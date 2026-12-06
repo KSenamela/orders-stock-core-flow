@@ -161,6 +161,24 @@ It prints `consumer_started after=0`, then one line per event, such as `event_id
 
 It saves the last event id it has handled in `.consumer-state.json`, so after a restart it carries on where it stopped. Git ignores that file. To read the feed from the start again, delete it, for example after `make seed`. A consumer can see the same event twice, if it stops after printing an event but before saving its position, so a real consumer must make handling an event twice safe (see [SOLUTION.md](SOLUTION.md#option-a-order-events-feed)).
 
+### Send a burst of orders
+
+`make seed-burst` loads the demo data with `make seed`, then sends a short burst of orders to the running app, with some duplicates of the same `order_ref`. With `make run` running, in a second terminal:
+
+```bash
+make seed-burst
+```
+
+> [!WARNING]
+> `make seed-burst` starts with `make seed`, so it empties all five tables in the database that `DATABASE_URL` points to, and there's no undo (see [Load the demo data](#load-the-demo-data)).
+
+It sends 7 requests for 4 orders, all at the same moment: `burst-1` three times, `burst-3` twice, and `burst-2` and `burst-4` once each. `burst-1` is the example order from the brief.
+
+- Each `order_ref` gets one `HTTP 201` (a new order, with its total, such as `total 747 cents` for `burst-1`), and every other copy gets `HTTP 200` (already saved). Which copy gets the `201` changes from run to run, because the copies race each other.
+- The worker then confirms the 4 orders, and the stock goes down once per order: `BAN-001` from 50 to 44, and `APL-003` from 30 to 26.
+- Success is the last line, `RESULT: ok`. `RESULT: unexpected` lists what was different.
+- The burst uses the same `order_ref`s every time, so it needs the fresh demo data that `make seed-burst` loads first. Run on its own after a burst, `uv run python scripts/demo.py burst` stops with a message and sends nothing.
+
 ### Run the demos
 
 Two demos act out the unhappy paths from [SOLUTION.md](SOLUTION.md#handling-the-unhappy-paths), one step at a time. With `make run` running, in a second terminal:
@@ -225,7 +243,7 @@ make test
 make lint
 ```
 
-- `make test` runs the integration tests against `orders_test`. They create their own tables and wipe that database on every run, so they never touch your demo data in `orders`. They refuse to run against a database whose name doesn't end in `_test`. Success ends with `131 passed` and `1 warning`. The warning comes from FastAPI's test tool, which still uses an `httpx` feature that is being retired.
+- `make test` runs the integration tests against `orders_test`. They create their own tables and wipe that database on every run, so they never touch your demo data in `orders`. They refuse to run against a database whose name doesn't end in `_test`. Success ends with `139 passed` and `1 warning`. The warning comes from FastAPI's test tool, which still uses an `httpx` feature that is being retired.
 - `make lint` checks the code style with Ruff. Success shows `All checks passed!` and `files already formatted`.
 
 ## All commands
@@ -240,6 +258,7 @@ make lint
 | `make db-down` | Stop PostgreSQL (the data volume is kept) |
 | `make init-db` | Create the tables and the index in `DATABASE_URL` (safe to run again) |
 | `make seed` | Delete all orders and add the demo products in `DATABASE_URL` (deletes data) |
+| `make seed-burst` | Load the demo data, then send a burst of orders with duplicates (needs `make run`; deletes data) |
 | `make run` | Start the API on http://127.0.0.1:8000 (Ctrl-C stops it) |
 | `make consume` | Print the order events feed as it grows (needs `make run`; Ctrl-C stops it) |
 | `make demo-duplicates` | Demo: one order sent twice at the same moment is saved once (needs `make run`) |
@@ -262,7 +281,7 @@ make lint
 - **`make consume` prints `consumer_error status=404 stopping=true`:** it reached a program that isn't this app, for example another program on port 8000. A `4xx` answer can't get better by trying again, so it stops. When the app isn't running at all, it prints `consumer_error` with `ConnectError` instead, and tries again every 2 seconds until `make run` is up.
 - **`make run` fails with `address already in use`:** another program has port 8000, perhaps an earlier `make run` that is still running. Stop that one with Ctrl-C in its terminal.
 - **`make seed` prints its command and then waits:** another session has an open transaction that has read or changed one of the five tables, for example a `psql` session after `BEGIN;` and a `SELECT`. End that transaction with `COMMIT;` or `ROLLBACK;`, and the seed finishes. Ctrl-C cancels the seed with nothing changed.
-- **`make test` says `131 skipped`:** the tests couldn't find `TEST_DATABASE_URL`. Run them from the repository folder, with `.env` in place.
+- **`make test` says `139 skipped`:** the tests couldn't find `TEST_DATABASE_URL`. Run them from the repository folder, with `.env` in place.
 
 ## Project layout
 
@@ -280,7 +299,8 @@ make lint
 │   └── seed.py             the demo products
 ├── scripts/
 │   ├── consume_events.py   the consumer of the events feed (make consume)
-│   └── demo.py             the two demos (make demo-duplicates, make demo-outage)
+│   └── demo.py             the burst and the two demos (make seed-burst, make demo-duplicates,
+│                           make demo-outage)
 ├── tests/integration/      tests that run against orders_test
 ├── db/init/                creates orders_test when the data volume is new
 ├── docker-compose.yml      PostgreSQL for development, the demos and the tests
@@ -296,6 +316,7 @@ Built so far:
 
 - The database: five tables whose constraints enforce the core rules, such as stock never going below zero and each `order_ref` being saved only once.
 - The demo data and `make seed`.
+- The seed-and-burst from the brief, `make seed-burst`: the demo data, then a burst of orders with duplicates.
 - Order intake: `POST /orders` and `GET /orders/{order_ref}`, with duplicate submissions counted only once.
 - The inventory worker, with pause and resume, and `GET /products/{sku}/stock`.
 - The order events feed, `GET /order-events`, and the consumer script, `make consume`.

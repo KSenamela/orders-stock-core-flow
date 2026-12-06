@@ -1,4 +1,4 @@
-"""The demos in scripts/demo.py, run against the test app.
+"""The seed-and-burst and the demos in scripts/demo.py, run against the test app.
 
 Every test starts with no orders and the two test products from conftest.py: BAN-001 at 199
 cents with 50 in stock, and APL-003 at 349 cents with 30 in stock.
@@ -31,8 +31,8 @@ def load_demo() -> ModuleType:
 demo = load_demo()
 
 
-def stock(conn: Connection) -> int:
-    row = conn.execute("SELECT stock FROM products WHERE sku = 'BAN-001'").fetchone()
+def stock(conn: Connection, sku: str = "BAN-001") -> int:
+    row = conn.execute("SELECT stock FROM products WHERE sku = %s", (sku,)).fetchone()
     assert row is not None
     return row["stock"]
 
@@ -45,6 +45,58 @@ def order_count(conn: Connection) -> int:
 
 def worker_paused(client: TestClient) -> bool:
     return client.app.state.worker.paused  # type: ignore[attr-defined]
+
+
+# The seed-and-burst
+
+
+def test_the_burst_sends_seven_requests_for_four_orders() -> None:
+    refs = demo.burst_requests()
+
+    assert len(refs) == 7
+    assert {ref: refs.count(ref) for ref in refs} == demo.BURST_COPIES
+    # The copies are spread out, not sent one after the other.
+    assert refs[:4] == ["burst-1", "burst-2", "burst-3", "burst-4"]
+
+
+def test_the_burst_saves_and_counts_each_order_once(
+    worker_client: TestClient, conn: Connection
+) -> None:
+    lines: list[str] = []
+
+    ok = demo.demo_burst(worker_client, output=lines.append)
+
+    assert ok, lines
+    assert lines[-1] == "RESULT: ok"
+    assert "   burst-1: HTTP 201 (new order, total 747 cents)" in lines
+    assert lines.count("   burst-1: HTTP 200 (already saved)") == 2
+    assert lines.count("   burst-3: HTTP 200 (already saved)") == 1
+    assert "3. Waiting for the worker to handle the 4 orders..." in lines
+    assert order_count(conn) == 4
+    outbox = conn.execute("SELECT count(*) AS n FROM outbox").fetchone()
+    assert outbox is not None and outbox["n"] == 4
+    assert stock(conn, "BAN-001") == 50 - 6
+    assert stock(conn, "APL-003") == 30 - 4
+
+
+def test_the_burst_stops_when_an_order_is_already_saved(
+    worker_client: TestClient, conn: Connection
+) -> None:
+    worker_client.post("/orders", json=demo.order_body("burst-2", demo.BURST_ORDERS["burst-2"]))
+
+    with pytest.raises(demo.DemoError, match="Run make seed-burst"):
+        demo.demo_burst(worker_client, output=lambda line: None)
+
+    assert order_count(conn) == 1
+
+
+def test_the_burst_checks_the_stock_first(worker_client: TestClient, conn: Connection) -> None:
+    conn.execute("UPDATE products SET stock = 3 WHERE sku = 'APL-003'")
+
+    with pytest.raises(demo.DemoError, match="APL-003 has 3 left, and the burst needs 4"):
+        demo.demo_burst(worker_client, output=lambda line: None)
+
+    assert order_count(conn) == 0
 
 
 # The duplicate submissions demo
@@ -190,6 +242,55 @@ def test_the_duplicates_check_finds_a_wrong_result(
     [problem] = demo.check_duplicates(codes, 50, stock_after, status, events)
 
     assert found in problem
+
+
+BURST_CODES = {
+    "burst-1": [201, 200, 200],
+    "burst-2": [201],
+    "burst-3": [200, 201],
+    "burst-4": [201],
+}
+BURST_CONFIRMED = dict.fromkeys(BURST_CODES, "confirmed")
+STOCK_BEFORE = {"BAN-001": 50, "APL-003": 30}
+
+
+def test_the_burst_check_passes_the_expected_result() -> None:
+    after = {"BAN-001": 44, "APL-003": 26}
+
+    assert demo.check_burst(BURST_CODES, BURST_CONFIRMED, STOCK_BEFORE, after) == []
+
+
+@pytest.mark.parametrize(
+    ("codes", "statuses", "after", "found"),
+    [
+        pytest.param(
+            {**BURST_CODES, "burst-1": [201, 201, 200]},
+            BURST_CONFIRMED,
+            {"BAN-001": 44, "APL-003": 26},
+            "expected burst-1 to get [201, 200, 200], got [201, 201, 200]",
+            id="saved twice",
+        ),
+        pytest.param(
+            BURST_CODES,
+            {**BURST_CONFIRMED, "burst-4": "refused"},
+            {"BAN-001": 44, "APL-003": 26},
+            "expected burst-4 to be confirmed, it is refused",
+            id="not confirmed",
+        ),
+        pytest.param(
+            BURST_CODES,
+            BURST_CONFIRMED,
+            {"BAN-001": 42, "APL-003": 26},
+            "expected the stock of BAN-001 to go from 50 to 44, it is 42",
+            id="stock reduced twice",
+        ),
+    ],
+)
+def test_the_burst_check_finds_a_wrong_result(
+    codes: dict[str, list[int]], statuses: dict[str, str], after: dict[str, int], found: str
+) -> None:
+    # Each case breaks one rule, so the check finds exactly one problem.
+    assert demo.check_burst(codes, statuses, STOCK_BEFORE, after) == [found]
 
 
 def test_the_outage_check_passes_the_expected_result() -> None:
