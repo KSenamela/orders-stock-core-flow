@@ -1,4 +1,4 @@
-.PHONY: help install db db-down init-db seed run consume demo-duplicates demo-outage lint test
+.PHONY: help install db db-down init-db seed seed-burst run consume demo-duplicates demo-outage lint test
 
 help:  ## Show the available commands
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -20,6 +20,9 @@ seed:  ## Delete all orders and add the demo products in DATABASE_URL (deletes d
 
 run:  ## Start the API on http://127.0.0.1:8000 (Ctrl-C stops it)
 	uv run uvicorn orders_stock.api:create_app --factory --host 127.0.0.1 --port 8000
+
+seed-burst: seed  ## Load the demo data, then send a burst of orders with duplicates (needs make run; deletes data)
+	uv run python scripts/demo.py burst
 
 consume:  ## Print the order events feed as it grows (needs make run; Ctrl-C stops it)
 	uv run python scripts/consume_events.py

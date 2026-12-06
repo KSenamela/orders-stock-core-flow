@@ -1,12 +1,15 @@
-"""Demos of the two unhappy paths in SOLUTION.md, run against the running app (make run).
+"""Demos run against the running app (make run): the seed-and-burst, and the two unhappy paths
+in SOLUTION.md.
 
+    make seed-burst                             (make seed, then: scripts/demo.py burst)
     uv run python scripts/demo.py duplicates    (or: make demo-duplicates)
     uv run python scripts/demo.py outage        (or: make demo-outage)
 
 Each demo prints numbered steps, then `RESULT: ok` when the app behaved as SOLUTION.md says, or
-`RESULT: unexpected` with what was different. It only talks to the app over HTTP, and it uses
-new order_refs each run, so it can be run again. It adds orders and uses up stock, but deletes
-nothing; `make seed` starts the demo data again.
+`RESULT: unexpected` with what was different. It only talks to the app over HTTP. The two
+unhappy-path demos use new order_refs each run, so they can be run again. They add orders and
+use up stock, but delete nothing; `make seed` starts the demo data again. The burst uses fixed
+order_refs, so it needs the fresh demo data that make seed-burst loads first.
 
 The stock numbers assume no other orders are handled while a demo runs.
 """
@@ -28,6 +31,17 @@ OUTAGE_ORDERS = 3
 CUSTOMER_ID = "cust-demo"
 FEED_PAGE = 500  # the most events GET /order-events returns at once
 
+# The burst: four orders, (sku, qty) for each item, and how many times each one is sent. All
+# the requests go at the same moment, so the copies of one order_ref race each other.
+BURST_ORDERS: dict[str, list[tuple[str, int]]] = {
+    "burst-1": [("BAN-001", 2), ("APL-003", 1)],  # the example order from the brief
+    "burst-2": [("BAN-001", 1)],
+    "burst-3": [("APL-003", 2)],
+    "burst-4": [("BAN-001", 3), ("APL-003", 1)],
+}
+BURST_COPIES = {"burst-1": 3, "burst-2": 1, "burst-3": 2, "burst-4": 1}
+BURST_SKUS = ["BAN-001", "APL-003"]
+
 Output = Callable[[str], None]
 
 
@@ -44,14 +58,19 @@ def new_ref(prefix: str) -> str:
     return f"{prefix}-{datetime.now():%H%M%S}"
 
 
-def order_body(order_ref: str) -> dict[str, Any]:
-    return {"order_ref": order_ref, "customer_id": CUSTOMER_ID, "items": [{"sku": SKU, "qty": QTY}]}
+def order_body(order_ref: str, items: list[tuple[str, int]] | None = None) -> dict[str, Any]:
+    items = items or [(SKU, QTY)]
+    return {
+        "order_ref": order_ref,
+        "customer_id": CUSTOMER_ID,
+        "items": [{"sku": sku, "qty": qty} for sku, qty in items],
+    }
 
 
-def get_stock(client: httpx.Client) -> int:
-    response = client.get(f"/products/{SKU}/stock")
+def get_stock(client: httpx.Client, sku: str = SKU) -> int:
+    response = client.get(f"/products/{sku}/stock")
     if response.status_code == 404:
-        raise DemoError(f"There is no product {SKU}. Run make seed to add the demo products.")
+        raise DemoError(f"There is no product {sku}. Run make seed to add the demo products.")
     response.raise_for_status()
     return response.json()["stock"]
 
@@ -109,6 +128,31 @@ def wait_until_handled(
         sleep(0.2)
 
 
+def send_together(client: httpx.Client, bodies: list[dict[str, Any]]) -> list[httpx.Response]:
+    """Send every body to POST /orders at the same moment, one thread each, and return the
+    responses in the same order."""
+    # The threads wait at the barrier, then send together.
+    barrier = threading.Barrier(len(bodies))
+    responses: list[httpx.Response | None] = [None] * len(bodies)
+    errors: list[BaseException] = []
+
+    def send(index: int) -> None:
+        try:
+            barrier.wait(timeout=5)
+            responses[index] = client.post("/orders", json=bodies[index])
+        except Exception as exc:  # handed to the main thread below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=send, args=(index,)) for index in range(len(bodies))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if errors:
+        raise errors[0]
+    return [response for response in responses if response is not None]
+
+
 def check_stock_for(client: httpx.Client, needed: int) -> int:
     stock = get_stock(client)
     if stock < needed:
@@ -126,6 +170,109 @@ def report(problems: list[str], output: Output) -> bool:
     for problem in problems:
         output(f"  - {problem}")
     return False
+
+
+# The seed-and-burst: a short burst of orders, with some duplicates of the same order_ref
+
+
+def burst_requests() -> list[str]:
+    """The order_ref of each request in the burst, with the copies spread out."""
+    copies = dict(BURST_COPIES)
+    refs: list[str] = []
+    while any(copies.values()):
+        for ref in BURST_ORDERS:
+            if copies[ref]:
+                refs.append(ref)
+                copies[ref] -= 1
+    return refs
+
+
+def burst_stock_taken() -> dict[str, int]:
+    """How much stock of each SKU the burst's orders take, each order counted once."""
+    taken = dict.fromkeys(BURST_SKUS, 0)
+    for items in BURST_ORDERS.values():
+        for sku, qty in items:
+            taken[sku] += qty
+    return taken
+
+
+def check_burst(
+    codes: dict[str, list[int]],
+    statuses: dict[str, str],
+    stock_before: dict[str, int],
+    stock_after: dict[str, int],
+) -> list[str]:
+    """What differs from one order saved and counted per order_ref. Empty when all is as
+    expected."""
+    problems = []
+    for ref, ref_codes in codes.items():
+        expected = [201] + [200] * (BURST_COPIES[ref] - 1)
+        if sorted(ref_codes, reverse=True) != expected:
+            problems.append(
+                f"expected {ref} to get {expected}, got {sorted(ref_codes, reverse=True)}"
+            )
+    for ref, status in statuses.items():
+        if status != "confirmed":
+            problems.append(f"expected {ref} to be confirmed, it is {status}")
+    for sku, taken in burst_stock_taken().items():
+        if stock_after[sku] != stock_before[sku] - taken:
+            problems.append(
+                f"expected the stock of {sku} to go from {stock_before[sku]} to"
+                f" {stock_before[sku] - taken}, it is {stock_after[sku]}"
+            )
+    return problems
+
+
+def demo_burst(client: httpx.Client, *, timeout: float = 15.0, output: Output = print) -> bool:
+    """Send a burst of orders at the same moment, some of them more than once, and show that
+    each order_ref is saved once and reduces the stock once."""
+    refs = burst_requests()
+    output(
+        f"Seed and burst: {len(refs)} requests for {len(BURST_ORDERS)} orders, all sent at the"
+        " same moment"
+    )
+    for ref in BURST_ORDERS:
+        if client.get(f"/orders/{ref}").status_code == 200:
+            raise DemoError(
+                f"{ref} is already saved, so the burst can't show it saved once."
+                " Run make seed-burst, which loads the demo data first."
+            )
+    taken = burst_stock_taken()
+    stock_before = {sku: get_stock(client, sku) for sku in BURST_SKUS}
+    for sku, needed in taken.items():
+        if stock_before[sku] < needed:
+            raise DemoError(
+                f"{sku} has {stock_before[sku]} left, and the burst needs {needed}."
+                " Run make seed-burst to start again."
+            )
+    output("1. Stock before: " + ", ".join(f"{sku} {n}" for sku, n in stock_before.items()))
+
+    output(f"2. Sending {len(refs)} requests at the same moment")
+    responses = send_together(client, [order_body(ref, BURST_ORDERS[ref]) for ref in refs])
+    codes: dict[str, list[int]] = {ref: [] for ref in BURST_ORDERS}
+    for ref, response in zip(refs, responses, strict=True):
+        codes[ref].append(response.status_code)
+        if response.status_code == 201:
+            meaning = f"new order, total {response.json()['total_cents']} cents"
+        else:
+            meaning = {200: "already saved"}.get(response.status_code, "unexpected")
+        output(f"   {ref}: HTTP {response.status_code} ({meaning})")
+
+    saved = [ref for ref, ref_codes in codes.items() if 201 in ref_codes or 200 in ref_codes]
+    output(f"3. Waiting for the worker to handle the {len(saved)} orders...")
+    statuses = wait_until_handled(client, saved, timeout) if saved else {}
+    for ref, status in statuses.items():
+        output(f"   {ref}: {status}")
+
+    stock_after = {sku: get_stock(client, sku) for sku in BURST_SKUS}
+    output(
+        "4. Stock after: "
+        + ", ".join(
+            f"{sku} {stock_after[sku]} (it was {stock_before[sku]}; the orders take {taken[sku]})"
+            for sku in BURST_SKUS
+        )
+    )
+    return report(check_burst(codes, statuses, stock_before, stock_after), output)
 
 
 # Demo 1: duplicate submissions
@@ -165,31 +312,14 @@ def demo_duplicates(
     output(f"1. {SKU} stock before: {stock_before}")
 
     output(f"2. Sending order {order_ref} ({SKU} x{QTY}) twice at the same moment")
-    # Both threads wait at the barrier, then send together. Whichever request is second waits
-    # for the first one's lock, or finds the saved order. Either way it gets 200.
-    barrier = threading.Barrier(2)
-    responses: dict[str, httpx.Response] = {}
-    errors: list[BaseException] = []
-
-    def send(name: str) -> None:
-        try:
-            barrier.wait(timeout=5)
-            responses[name] = client.post("/orders", json=order_body(order_ref))
-        except Exception as exc:  # handed to the main thread below
-            errors.append(exc)
-
-    threads = [threading.Thread(target=send, args=(name,)) for name in ("A", "B")]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    if errors:
-        raise errors[0]
-    for name in ("A", "B"):
-        code = responses[name].status_code
-        meaning = {201: "new order", 200: "already saved"}.get(code, "unexpected")
-        output(f"   request {name}: HTTP {code} ({meaning})")
-    codes = [responses[name].status_code for name in ("A", "B")]
+    # Whichever request is second waits for the first one's lock, or finds the saved order.
+    # Either way it gets 200.
+    pair = send_together(client, [order_body(order_ref)] * 2)
+    responses = dict(zip(("A", "B"), pair, strict=True))
+    for name, response in responses.items():
+        meaning = {201: "new order", 200: "already saved"}.get(response.status_code, "unexpected")
+        output(f"   request {name}: HTTP {response.status_code} ({meaning})")
+    codes = [response.status_code for response in responses.values()]
     if 201 not in codes and 200 not in codes:
         raise DemoError(f"The order wasn't saved: {responses['A'].text}")
 
@@ -324,8 +454,10 @@ def demo_outage(
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Demos of the two unhappy paths in SOLUTION.md.")
-    parser.add_argument("demo", choices=["duplicates", "outage"])
+    parser = argparse.ArgumentParser(
+        description="The seed-and-burst, and demos of the two unhappy paths in SOLUTION.md."
+    )
+    parser.add_argument("demo", choices=["burst", "duplicates", "outage"])
     parser.add_argument("--url", default=DEFAULT_URL, help=f"the app (default {DEFAULT_URL})")
     args = parser.parse_args(argv)
 
@@ -334,7 +466,9 @@ def main(argv: list[str] | None = None) -> None:
 
     with httpx.Client(base_url=args.url, timeout=10) as client:
         try:
-            if args.demo == "duplicates":
+            if args.demo == "burst":
+                ok = demo_burst(client, output=output)
+            elif args.demo == "duplicates":
                 ok = demo_duplicates(client, output=output)
             else:
                 ok = demo_outage(client, output=output)

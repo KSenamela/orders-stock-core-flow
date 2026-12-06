@@ -279,7 +279,9 @@ sequenceDiagram
 - **A duplicate never reaches the stock.** It saves no outbox row, so the worker never sees it. The ledger's
   unique key on `order_ref` and `sku` is only a safety net.
 - **The demo:** `make demo-duplicates` sends one order twice at the same moment to the running app, and shows one
-  `201`, one `200`, and the stock reduced once (README, Run the demos).
+  `201`, one `200`, and the stock reduced once (README, Run the demos). `make seed-burst` loads the demo data and
+  sends a burst of 7 requests for 4 orders, with duplicates among them, and shows each order saved and its stock
+  reduced once (README, Send a burst of orders).
 
 ### Inventory outage and recovery
 An inventory outage means the inventory worker is down. To simulate it, I pause the worker, which the brief
