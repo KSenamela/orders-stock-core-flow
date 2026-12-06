@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+dist/
+build/
+
+# Tools
+.pytest_cache/
+.ruff_cache/
+
+# Local settings and state
+.env
+.consumer-state.json
+
+# Editors
+.idea/
+.vscode/
+.DS_Store
