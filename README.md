@@ -137,6 +137,30 @@ curl -s http://127.0.0.1:8000/products/BAN-001/stock
 
 The same controls are in Swagger, under **POST /admin/worker/pause** and **POST /admin/worker/resume**. To start the app without the worker, set `WORKER_ENABLED=false` in `.env`. Pause and resume then answer `409`.
 
+### Read the order events feed
+
+`GET /order-events` lists one "order accepted" event per order, sorted by event id, for other systems to read. It only reads the outbox, so it works during an inventory outage too.
+
+```bash
+curl -s 'http://127.0.0.1:8000/order-events?limit=2'
+```
+
+```bash
+curl -s 'http://127.0.0.1:8000/order-events?after=2'
+```
+
+The first command returns the first 2 events. The second returns the events after event 2. An event has the `event_id`, the `order_ref`, the items and `created_at`. It has no status, because the worker changes that later; `GET /orders/{order_ref}` has it. `limit` is 100 unless you give one, and 500 at most.
+
+`make consume` runs a small consumer, [scripts/consume_events.py](scripts/consume_events.py), which stands in for another system. With `make run` running, in a second terminal:
+
+```bash
+make consume
+```
+
+It prints `consumer_started after=0`, then one line per event, such as `event_id=3 order_ref=web-100045 items=BAN-001x2 created_at=...`. Event ids keep counting after `make seed`, so the first one isn't always 1. It then checks for new events every 2 seconds, so a new order shows up within a few seconds. Ctrl-C stops it.
+
+It saves the last event id it has handled in `.consumer-state.json`, so after a restart it carries on where it stopped. Git ignores that file. To read the feed from the start again, delete it, for example after `make seed`. A consumer can see the same event twice, if it stops after printing an event but before saving its position, so a real consumer must make handling an event twice safe (see [SOLUTION.md](SOLUTION.md#option-a-order-events-feed)).
+
 ### What the API does so far
 
 | Endpoint | What it does | Responses |
@@ -144,6 +168,7 @@ The same controls are in Swagger, under **POST /admin/worker/pause** and **POST 
 | `POST /orders` | Saves an order, its items and one outbox row in one transaction. The worker reduces the stock afterwards. | `201` new order, `200` the order already saved with this `order_ref`, `422` bad input |
 | `GET /orders/{order_ref}` | Returns the order, its items and its status: `accepted`, then `confirmed` or `refused` | `200`, `404` if there is no such order |
 | `GET /products/{sku}/stock` | Returns the current stock of a SKU | `200`, `404` if there is no such SKU |
+| `GET /order-events?after={event_id}&limit={n}` | Returns up to `n` "order accepted" events after the given event id, sorted by event id | `200`, `422` if `after` or `limit` is not valid |
 | `POST /admin/worker/pause` | Demo control: the worker stops picking up orders | `200`, `409` if the worker is off |
 | `POST /admin/worker/resume` | Demo control: the worker picks up orders again, oldest first | `200`, `409` if the worker is off |
 
@@ -158,7 +183,7 @@ make test
 make lint
 ```
 
-- `make test` runs the integration tests against `orders_test`. They create their own tables and wipe that database on every run, so they never touch your demo data in `orders`. They refuse to run against a database whose name doesn't end in `_test`. Success ends with `88 passed` and `1 warning`. The warning comes from FastAPI's test tool, which still uses an `httpx` feature that is being retired.
+- `make test` runs the integration tests against `orders_test`. They create their own tables and wipe that database on every run, so they never touch your demo data in `orders`. They refuse to run against a database whose name doesn't end in `_test`. Success ends with `115 passed` and `1 warning`. The warning comes from FastAPI's test tool, which still uses an `httpx` feature that is being retired.
 - `make lint` checks the code style with Ruff. Success shows `All checks passed!` and `files already formatted`.
 
 ## All commands
@@ -174,6 +199,7 @@ make lint
 | `make init-db` | Create the tables and the index in `DATABASE_URL` (safe to run again) |
 | `make seed` | Delete all orders and add the demo products in `DATABASE_URL` (deletes data) |
 | `make run` | Start the API on http://127.0.0.1:8000 (Ctrl-C stops it) |
+| `make consume` | Print the order events feed as it grows (needs `make run`; Ctrl-C stops it) |
 | `make lint` | Check the code style |
 | `make test` | Run all tests (the integration tests need `TEST_DATABASE_URL`) |
 
@@ -188,9 +214,11 @@ make lint
 - **Port 5433 is already in use:** `make db` fails with `port is already allocated` (another container has the port) or `address already in use` (another program on your computer has it). Pick a free port and put it in all three places in `.env`: `POSTGRES_PORT` and the two URLs.
 - **`password authentication failed`:** the database's data is older than your `.env`. This happens when you change the password after the first `make db`. It also happens when you clone again into a folder with the same name, because the data volume is named after the folder (for example `orders-stock-core-flow_pgdata`) and stays when the folder is deleted. To fix it, run `docker compose down -v` (it deletes the data), then `make db`, `make init-db` and `make seed`.
 - **`make init-db`, `make seed` or `make run` fails with `Connection refused`:** PostgreSQL isn't running. Run `make db` first.
+- **`make consume` says the state file doesn't hold a valid position:** `.consumer-state.json` was changed or damaged. Delete it, and the consumer reads the feed from the start.
+- **`make consume` prints `consumer_error status=404 stopping=true`:** it reached a program that isn't this app, for example another program on port 8000. A `4xx` answer can't get better by trying again, so it stops. When the app isn't running at all, it prints `consumer_error` with `ConnectError` instead, and tries again every 2 seconds until `make run` is up.
 - **`make run` fails with `address already in use`:** another program has port 8000, perhaps an earlier `make run` that is still running. Stop that one with Ctrl-C in its terminal.
 - **`make seed` prints its command and then waits:** another session has an open transaction that has read or changed one of the five tables, for example a `psql` session after `BEGIN;` and a `SELECT`. End that transaction with `COMMIT;` or `ROLLBACK;`, and the seed finishes. Ctrl-C cancels the seed with nothing changed.
-- **`make test` says `88 skipped`:** the tests couldn't find `TEST_DATABASE_URL`. Run them from the repository folder, with `.env` in place.
+- **`make test` says `115 skipped`:** the tests couldn't find `TEST_DATABASE_URL`. Run them from the repository folder, with `.env` in place.
 
 ## Project layout
 
@@ -203,9 +231,11 @@ make lint
 │   ├── inventory.py        prices, the stock, and the inventory worker
 │   ├── logging_setup.py    log lines in key=value form
 │   ├── manage.py           the init-db and seed commands
-│   ├── orders.py           saving an order with its outbox row, and reading it back
+│   ├── orders.py           saving an order with its outbox row, reading it, and the events
 │   ├── schema.sql          the five tables and the outbox index
 │   └── seed.py             the demo products
+├── scripts/
+│   └── consume_events.py   the consumer of the events feed (make consume)
 ├── tests/integration/      tests that run against orders_test
 ├── db/init/                creates orders_test when the data volume is new
 ├── docker-compose.yml      PostgreSQL for development, the demos and the tests
@@ -223,8 +253,8 @@ Built so far:
 - The demo data and `make seed`.
 - Order intake: `POST /orders` and `GET /orders/{order_ref}`, with duplicate submissions counted only once.
 - The inventory worker, with pause and resume, and `GET /products/{sku}/stock`.
+- The order events feed, `GET /order-events`, and the consumer script, `make consume`.
 
 Coming next, as described in [SOLUTION.md](SOLUTION.md):
 
-- The order events feed, `GET /order-events`, and a small consumer script
 - Demos of the two unhappy paths: duplicate submissions, and an outage with catch-up
