@@ -79,6 +79,20 @@ def conn(database_url: str) -> Iterator[Connection]:
 
 @pytest.fixture
 def client(database_url: str) -> Iterator[TestClient]:
-    """The API on the test database. The with block runs its start-up, which opens the pool."""
-    with TestClient(create_app(Settings(database_url=database_url))) as client:
+    """The API on the test database, without the worker, so orders stay accepted.
+
+    The with block runs the app's start-up, which opens the pool.
+    """
+    settings = Settings(database_url=database_url, worker_enabled=False)
+    with TestClient(create_app(settings)) as client:
+        yield client
+
+
+@pytest.fixture
+def worker_client(database_url: str) -> Iterator[TestClient]:
+    """The API on the test database, with the worker looking for new rows every 0.05 s."""
+    settings = Settings(
+        database_url=database_url, worker_enabled=True, worker_poll_interval_seconds=0.05
+    )
+    with TestClient(create_app(settings)) as client:
         yield client

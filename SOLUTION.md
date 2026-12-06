@@ -124,8 +124,8 @@ erDiagram
   if the code has a bug.
 
 ### API
-The API has four endpoints. They all use JSON, and there is no authentication, because the brief says it is
-not needed.
+The API has four endpoints, plus two demo controls for the worker. They all use JSON, and there is no
+authentication, because the brief says it is not needed.
 
 | Endpoint | What it does | Responses |
 |---|---|---|
@@ -133,6 +133,8 @@ not needed.
 | `GET /orders/{order_ref}` | Returns the details and status of an order | `200`, `404` if there is no such order |
 | `GET /products/{sku}/stock` | Returns the current stock of a SKU | `200`, `404` if there is no such SKU |
 | `GET /order-events?after={event_id}&limit={n}` | Returns up to `n` "order accepted" events after the given event id, sorted by event id | `200`, `422` if `after` or `limit` is not valid |
+| `POST /admin/worker/pause` | Demo control: the worker stops picking up outbox rows, to simulate an inventory outage | `200`, `409` if the worker is off |
+| `POST /admin/worker/resume` | Demo control: the worker picks up outbox rows again, oldest first | `200`, `409` if the worker is off |
 
 **Example of creating an order**
 
@@ -390,8 +392,9 @@ sequenceDiagram
   function, so they can be split later (see How This Would Evolve). The cost is that restarting the app stops
   `POST /orders` too.
 - **The worker runs in its own thread in the same process**, so a long catch-up does not slow down `POST /orders`.
-  It can be paused and resumed while the app runs, to simulate the outage. The pause is only kept in memory, so
-  after a restart the worker runs again.
+  It can be paused and resumed while the app runs, to simulate the outage, with the two demo controls listed in API. The
+  pause is only kept in memory, so after a restart the worker runs again. A pause lets the worker finish the row it
+  is on. `WORKER_ENABLED=false` starts the app without the worker.
 - **An outbox table in PostgreSQL, instead of a queue like SQS or Kafka.** The order and its outbox row are saved
   in one transaction, so there is never an order without its message, or a message without its order. A queue would
   be a second write to another system, and that write can fail on its own. The cost is that the worker has to poll
