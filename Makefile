@@ -1,4 +1,4 @@
-.PHONY: help install db db-down lint test
+.PHONY: help install db db-down init-db lint test
 
 help:  ## Show the available commands
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-18s %s\n", $$1, $$2}'
@@ -11,6 +11,9 @@ db:  ## Start PostgreSQL in Docker and wait until it is ready
 
 db-down:  ## Stop PostgreSQL (the data volume is kept)
 	docker compose down
+
+init-db:  ## Create the tables and the index in DATABASE_URL (safe to run again)
+	uv run python -m orders_stock.manage init-db
 
 lint:  ## Check the code style
 	uv run ruff check .

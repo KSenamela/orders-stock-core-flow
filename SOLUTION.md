@@ -70,8 +70,8 @@ erDiagram
     }
     ORDER_ITEMS {
         bigint id PK
-        bigint order_id FK
-        text sku
+        bigint order_id FK, UK "unique together with sku"
+        text sku UK "unique together with order_id"
         int qty
         int unit_price_cents "price snapshot"
     }
@@ -79,7 +79,7 @@ erDiagram
         bigint id PK
         bigint order_id FK, UK "one outbox row per order"
         jsonb payload "order_ref and items"
-        text status "accepted, confirmed, refused"
+        text status "accepted (default), confirmed, refused"
         timestamptz created_at
         timestamptz processed_at "empty until handled"
     }
@@ -116,6 +116,12 @@ erDiagram
 - **The outbox payload is its own contract.** It holds the `order_ref` and the items the way the orders component
   saved them (cleaned up, with repeated SKUs merged), not the raw API request. This way the API can change without
   breaking the inventory component.
+- **Safety-net checks.** The database also rejects data the code should never write: an `order_ref` that isn't
+  1 to 64 letters, digits, `-` or `_`; a `customer_id` that isn't 1 to 64 characters; an order line with a
+  quantity below 1; the same SKU twice in one order; a status other than the three; a `processed_at` that
+  doesn't match the status (it is set exactly when the status is `confirmed` or `refused`); negative prices
+  or totals; and a ledger row that changes nothing. The API checks its input too, so these checks only matter
+  if the code has a bug.
 
 ### API
 The API has four endpoints. They all use JSON, and there is no authentication, because the brief says it is
