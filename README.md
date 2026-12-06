@@ -161,6 +161,48 @@ It prints `consumer_started after=0`, then one line per event, such as `event_id
 
 It saves the last event id it has handled in `.consumer-state.json`, so after a restart it carries on where it stopped. Git ignores that file. To read the feed from the start again, delete it, for example after `make seed`. A consumer can see the same event twice, if it stops after printing an event but before saving its position, so a real consumer must make handling an event twice safe (see [SOLUTION.md](SOLUTION.md#option-a-order-events-feed)).
 
+### Run the demos
+
+Two demos act out the unhappy paths from [SOLUTION.md](SOLUTION.md#handling-the-unhappy-paths), one step at a time. With `make run` running, in a second terminal:
+
+```bash
+make demo-duplicates
+```
+
+```bash
+make demo-outage
+```
+
+- `make demo-duplicates` sends one order twice at the same moment. One request gets `HTTP 201` (a new order) and the other `HTTP 200` (already saved). The order is confirmed once, the stock of `BAN-001` goes down by 2, not 4, and the feed has one event for it.
+- `make demo-outage` pauses the worker and sends three orders. They get `HTTP 201 accepted`, but for 3 seconds the stock doesn't move and the orders stay `accepted`, while the feed already has all three events. Then it resumes the worker, which confirms the orders, and the stock goes down by 6. The `make run` terminal shows `event=order_confirmed` for each order, oldest first.
+
+Success is the last line, `RESULT: ok`. `RESULT: unexpected` lists what was different. Each run uses new `order_ref`s from the clock, such as `dup-201530`, so you can run the demos again. They add orders and use up stock, but delete nothing.
+
+- The outage demo always resumes the worker at the end, even when a step fails or you press Ctrl-C.
+- Both demos stop before sending anything if `BAN-001` has too little stock left. Run `make seed` to start the demo data again.
+- If the worker is off, `make demo-outage` says to set `WORKER_ENABLED=true`, and sends nothing. If the worker is paused or off, `make demo-duplicates` waits 15 seconds for the order to be handled, then says how to fix either.
+- The stock numbers assume no other orders are handled while a demo runs.
+
+### Restart the app with orders waiting
+
+This shows the third unhappy path in [SOLUTION.md](SOLUTION.md#restart-with-pending-orders) by hand. With `make run` running, in a second terminal, pause the worker and send an order:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/admin/worker/pause
+```
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/orders -H 'Content-Type: application/json' -d '{"order_ref":"restart-1","customer_id":"cust-42","items":[{"sku":"APL-003","qty":3}]}'
+```
+
+The order says `"status":"accepted"`. Stop the app with Ctrl-C in the `make run` terminal, then start it again with `make run`. The pause was only kept in memory, so the worker runs again and confirms the order within a few seconds. Check it:
+
+```bash
+curl -s http://127.0.0.1:8000/orders/restart-1
+```
+
+It now says `"status":"confirmed"`, and the stock of `APL-003` went down by 3. Nothing was lost, because the order and its outbox row were saved in PostgreSQL before the `201`. Use a new `order_ref` each time: sending `restart-1` again only returns the saved order.
+
 ### What the API does so far
 
 | Endpoint | What it does | Responses |
@@ -183,7 +225,7 @@ make test
 make lint
 ```
 
-- `make test` runs the integration tests against `orders_test`. They create their own tables and wipe that database on every run, so they never touch your demo data in `orders`. They refuse to run against a database whose name doesn't end in `_test`. Success ends with `115 passed` and `1 warning`. The warning comes from FastAPI's test tool, which still uses an `httpx` feature that is being retired.
+- `make test` runs the integration tests against `orders_test`. They create their own tables and wipe that database on every run, so they never touch your demo data in `orders`. They refuse to run against a database whose name doesn't end in `_test`. Success ends with `131 passed` and `1 warning`. The warning comes from FastAPI's test tool, which still uses an `httpx` feature that is being retired.
 - `make lint` checks the code style with Ruff. Success shows `All checks passed!` and `files already formatted`.
 
 ## All commands
@@ -200,6 +242,8 @@ make lint
 | `make seed` | Delete all orders and add the demo products in `DATABASE_URL` (deletes data) |
 | `make run` | Start the API on http://127.0.0.1:8000 (Ctrl-C stops it) |
 | `make consume` | Print the order events feed as it grows (needs `make run`; Ctrl-C stops it) |
+| `make demo-duplicates` | Demo: one order sent twice at the same moment is saved once (needs `make run`) |
+| `make demo-outage` | Demo: an inventory outage, then the catch-up (needs `make run`) |
 | `make lint` | Check the code style |
 | `make test` | Run all tests (the integration tests need `TEST_DATABASE_URL`) |
 
@@ -218,7 +262,7 @@ make lint
 - **`make consume` prints `consumer_error status=404 stopping=true`:** it reached a program that isn't this app, for example another program on port 8000. A `4xx` answer can't get better by trying again, so it stops. When the app isn't running at all, it prints `consumer_error` with `ConnectError` instead, and tries again every 2 seconds until `make run` is up.
 - **`make run` fails with `address already in use`:** another program has port 8000, perhaps an earlier `make run` that is still running. Stop that one with Ctrl-C in its terminal.
 - **`make seed` prints its command and then waits:** another session has an open transaction that has read or changed one of the five tables, for example a `psql` session after `BEGIN;` and a `SELECT`. End that transaction with `COMMIT;` or `ROLLBACK;`, and the seed finishes. Ctrl-C cancels the seed with nothing changed.
-- **`make test` says `115 skipped`:** the tests couldn't find `TEST_DATABASE_URL`. Run them from the repository folder, with `.env` in place.
+- **`make test` says `131 skipped`:** the tests couldn't find `TEST_DATABASE_URL`. Run them from the repository folder, with `.env` in place.
 
 ## Project layout
 
@@ -235,7 +279,8 @@ make lint
 │   ├── schema.sql          the five tables and the outbox index
 │   └── seed.py             the demo products
 ├── scripts/
-│   └── consume_events.py   the consumer of the events feed (make consume)
+│   ├── consume_events.py   the consumer of the events feed (make consume)
+│   └── demo.py             the two demos (make demo-duplicates, make demo-outage)
 ├── tests/integration/      tests that run against orders_test
 ├── db/init/                creates orders_test when the data volume is new
 ├── docker-compose.yml      PostgreSQL for development, the demos and the tests
@@ -254,7 +299,6 @@ Built so far:
 - Order intake: `POST /orders` and `GET /orders/{order_ref}`, with duplicate submissions counted only once.
 - The inventory worker, with pause and resume, and `GET /products/{sku}/stock`.
 - The order events feed, `GET /order-events`, and the consumer script, `make consume`.
+- Demos of the two unhappy paths, `make demo-duplicates` and `make demo-outage`, and the steps to show a restart by hand.
 
-Coming next, as described in [SOLUTION.md](SOLUTION.md):
-
-- Demos of the two unhappy paths: duplicate submissions, and an outage with catch-up
+Everything in the Proposed Solution, the unhappy paths and Option A of [SOLUTION.md](SOLUTION.md) is built. What is left out on purpose is in its Known Limitations and Out of Scope, and How This Would Evolve describes the next steps.

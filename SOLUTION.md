@@ -278,6 +278,8 @@ sequenceDiagram
   compared with the saved order (see Known Limitations).
 - **A duplicate never reaches the stock.** It saves no outbox row, so the worker never sees it. The ledger's
   unique key on `order_ref` and `sku` is only a safety net.
+- **The demo:** `make demo-duplicates` sends one order twice at the same moment to the running app, and shows one
+  `201`, one `200`, and the stock reduced once (README, Run the demos).
 
 ### Inventory outage and recovery
 An inventory outage means the inventory worker is down. To simulate it, I pause the worker, which the brief
@@ -308,6 +310,8 @@ sequenceDiagram
   orders wait for 6 bananas, and the orders say `accepted`. This is called eventual consistency.
 - **If the stock runs out during the catch-up**, the later orders that no longer fit get `refused` (see
   Known Limitations).
+- **The demo:** `make demo-outage` runs these steps against the running app, and always resumes the worker at the
+  end (README, Run the demos).
 
 ### Restart with pending orders
 A restart means the app stops and starts again, for example after a deploy or a crash. The pending orders are the
