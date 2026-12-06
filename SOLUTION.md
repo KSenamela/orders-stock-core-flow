@@ -164,8 +164,10 @@ The response is `201` with the saved order. `GET /orders/web-100045` returns the
 ```
 
 A request gets `422` when `order_ref` or `customer_id` is missing or empty, `order_ref` is not 1 to 64 letters,
-digits, dashes or underscores, there are no items, a `qty` is not a whole number of at least 1, or a SKU does
-not exist.
+digits, dashes or underscores, `customer_id` is longer than 64 characters, there are no items or more than 50,
+a `qty` is not a whole number from 1 to 1,000 (also after repeated SKUs are merged), a SKU does not exist, the
+`customer_id` or a SKU contains a NUL character (PostgreSQL text can't hold one), or the total is too large
+for the database. Nothing is saved.
 
 ### Create order flow
 This is what happens when `POST /orders` comes in.
@@ -420,7 +422,10 @@ sequenceDiagram
   worker needs each SKU once.
 - **`order_ref` is 1 to 64 letters, digits, dashes or underscores**, so it is safe to put in a URL like
   `GET /orders/{order_ref}`.
-<!-- Pending: upper limits on the number of items and on qty, after the order-limits research. -->
+- **An order has at most 50 lines and at most 1,000 of each SKU.** Without limits, a huge `qty` would overflow
+  the integer total and fail with a `500` instead of a clear `422`. The limits are well above a grocery order,
+  and they are constants in the code, so they are easy to change. The total is also checked against the largest
+  value the column holds, in case a product has a very high price.
 
 ### Inventory
 - **A partial index on `outbox (id) WHERE processed_at IS NULL`.** The outbox is never emptied, because the status

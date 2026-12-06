@@ -8,9 +8,12 @@ from collections.abc import Iterator
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from psycopg.conninfo import conninfo_to_dict
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from orders_stock.api import create_app
+from orders_stock.config import Settings
 from orders_stock.database import Connection, apply_schema, connect
 
 # The products every test starts with: (sku, name, price_cents, stock).
@@ -72,3 +75,10 @@ def conn(database_url: str) -> Iterator[Connection]:
     """A connection to the test database, closed again after the test."""
     with connect(database_url) as conn:
         yield conn
+
+
+@pytest.fixture
+def client(database_url: str) -> Iterator[TestClient]:
+    """The API on the test database. The with block runs its start-up, which opens the pool."""
+    with TestClient(create_app(Settings(database_url=database_url))) as client:
+        yield client
