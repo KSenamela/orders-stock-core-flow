@@ -1,10 +1,11 @@
 """Fixtures for the integration tests, which run against a real PostgreSQL test database.
 
-The tests read TEST_DATABASE_URL from the environment or from .env. Its database name must
-end in _test, because every test run drops the schema and creates it again.
+The tests read TEST_DATABASE_URL from the environment or from the repository's .env. Its
+database name must end in _test, because every test run drops the schema and creates it again.
 """
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -23,8 +24,12 @@ TEST_PRODUCTS = [
 ]
 
 
+# The .env in the repository folder, wherever pytest is started from.
+ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+
+
 class _TestSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 
     test_database_url: str | None = None
 

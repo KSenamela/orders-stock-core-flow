@@ -244,6 +244,8 @@ sequenceDiagram
   Would Evolve).
 
 ## Handling the Unhappy Paths
+The brief asks for exactly two unhappy paths: duplicate submissions, and a brief inventory outage with the
+catch-up afterwards. Each one has a demo.
 
 ### Duplicate submissions
 A client can send the same order twice, for example when it did not get a response and tries again. The
@@ -315,11 +317,12 @@ sequenceDiagram
 - **The demo:** `make demo-outage` runs these steps against the running app, and always resumes the worker at the
   end (README, Run the demos).
 
-### Restart with pending orders
-A restart means the app stops and starts again, for example after a deploy or a crash. The pending orders are the
-ones that are still `accepted`. Their outbox rows are saved in PostgreSQL, not in memory, so a restart does not
-lose them. While the app restarts, the worker and `POST /orders` are both down. After the restart, the worker
-catches up the same way as after an inventory outage (see Inventory outage and recovery).
+## Restart with Pending Orders
+This is not a third unhappy path with its own demo. It is why the design survives the service restarts the brief
+names as an everyday reality. A restart means the app stops and starts again, for example after a deploy or a
+crash. The pending orders are the ones that are still `accepted`. Their outbox rows are saved in PostgreSQL, not in
+memory, so a restart does not lose them. While the app restarts, the worker and `POST /orders` are both down. After
+the restart, the worker catches up the same way as after an inventory outage (see Inventory outage and recovery).
 
 Saving an order is one transaction, and so is the worker's work on each outbox row. So when the app stops, even in
 the middle of a COMMIT, each one is either fully saved or not saved at all.
@@ -437,8 +440,9 @@ sequenceDiagram
   value the column holds, in case a product has a very high price.
 
 ### Inventory
-- **A partial index on `outbox (id) WHERE processed_at IS NULL`.** The outbox is never emptied, because the status
-  and the feed live there. Without the index, the worker's read becomes a full scan (tested with 20,000 rows).
+- **A partial index on `outbox (id) WHERE processed_at IS NULL`.** The outbox is never emptied, because the
+  status and the feed live there. Without the index, the worker's read becomes a full scan. With 20,000 processed
+  rows, `EXPLAIN ANALYZE` showed PostgreSQL reading all 20,000 rows (441 pages) without the index, and 36 pages with it.
 - **The worker reads the stock first and then decides**, instead of one `UPDATE ... WHERE stock >= qty` per item.
   The order is all or nothing, so nothing has to be undone when one item is short. This is safe because there is
   only one worker (see Inventory worker flow).
@@ -464,7 +468,7 @@ sequenceDiagram
   save a fingerprint of the customer and the merged items with the order, and return `409` when a duplicate does
   not match.
 - **Only one worker may run.** Two workers can pick up the same outbox row. The ledger still stops a second stock
-  reduction, but one worker can mark the row `refused` after the other one confirmed it (tested). This could happen
+  reduction, but one worker can mark the row `refused` after the other one confirmed it. This could happen
   with `uvicorn --workers 2`, or when a deploy starts the new app before the old one has stopped. The fix is a
   PostgreSQL advisory lock. The worker takes it when it starts, and if another worker has it, the worker waits and
   tries again.
@@ -473,13 +477,13 @@ sequenceDiagram
   safety net fires on a row that is not processed yet, because its error then rolls back the worker's transaction
   every time. The fix is to count the attempts and set a row aside after a few tries.
 - **In a rare case, the feed can skip an event.** Event ids are handed out at the INSERT, but a row only becomes
-  visible when its transaction commits. So a consumer can move past a lower id that commits last, and never see it
-  (tested). Only returning events older than a few seconds would make this rarer, not impossible. The worker is not
-  affected, because it looks for the rows that are not processed yet every time. The fix is in How This Would
-  Evolve.
+  visible when its transaction commits. So a consumer can move past a lower id that commits last, and never see
+  it (`test_the_feed_can_skip_an_event_whose_order_commits_late` shows it). Only returning events older than a
+  few seconds would make this rarer, not impossible. The worker is not affected, because it looks for the rows
+  that are not processed yet every time. The fix is in How This Would Evolve.
 - **A PostgreSQL outage stops everything.** If PostgreSQL is down, `POST /orders` fails too. The worker catches a
   lost connection, waits and tries again. After PostgreSQL restarts, nothing that was committed is lost, and the
-  four cases in Restart with pending orders still hold (tested). Losing the database machine needs a replica or
+  four cases in Restart with Pending Orders still hold. Losing the database machine needs a replica or
   backups.
 - **If the app's machine dies, its transactions stay open for a while.** PostgreSQL only rolls them back when the
   connection times out, which takes about 2 hours by default. Until then, a retry of that `order_ref`, or the
@@ -496,10 +500,10 @@ restocking and returns.
   sends `confirmed` or `refused` back from its own outbox. Kafka also gives each consumer its own position, so many
   systems can read the events without polling the orders database. The orders component would keep its own copy of
   the prices, so it can still price orders when the inventory database is down.
-- **A faster catch-up.** One worker handled 20,000 waiting rows in under 30 seconds (tested), and new orders wait
-  behind the backlog. Handling a batch of rows per transaction would make it faster. So would more workers, where
-  each one claims its row with `FOR UPDATE SKIP LOCKED` and locks the stock rows it reads. The orders are then no
-  longer handled strictly oldest first.
+- **A faster catch-up.** One worker handled 20,000 waiting rows in about 58 seconds on a laptop, about 345 rows a
+  second, and new orders wait behind the backlog. Handling a batch of rows per transaction would make it faster.
+  So would more workers, where each one claims its row with `FOR UPDATE SKIP LOCKED` and locks the stock rows it
+  reads. The orders are then no longer handled strictly oldest first.
 - **Watching the outbox lag.** The number of outbox rows that are not processed yet, and the age of the oldest one,
   show an inventory outage straight away, so an alert on the age would catch it. The stock endpoint could also show
   the quantity that is still waiting in the outbox.
@@ -507,8 +511,8 @@ restocking and returns.
   one stops, so `POST /orders` stays up during a deploy.
 - **A feed that never skips an event.** Each outbox row also stores the id of the transaction that saved it. The
   feed is ordered by that id, and only returns an event once its transaction, and every older one, has finished
-  (tested). The cost is that the feed is no longer sorted by event id, and a transaction left open holds it back
-  until it ends.
+  (tried in a throwaway PostgreSQL during the design, not built here). The cost is that the feed is no longer
+  sorted by event id, and a transaction left open holds it back until it ends.
 - **More event types**, for example a refused or a cancelled order. Each event gets a type, and an order then has
   more than one outbox row, so `outbox.order_id` is no longer UNIQUE and the status moves to `orders`. The ledger's
   unique key would be the outbox id and the SKU, instead of the `order_ref` and the SKU, so one order can change

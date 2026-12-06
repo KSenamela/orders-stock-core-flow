@@ -50,7 +50,7 @@ Run every command from the repository folder. The app and the tests read their s
 make seed
 ```
 
-> [NOTE]
+> [!WARNING]
 > `make seed` deletes data, and there's no undo. It empties all five tables in the database that `DATABASE_URL` points to (`orders` by default): the orders, their items, the outbox, the products and the stock ledger. Then it adds the four demo products and records their starting stock in the ledger.
 
 It ends with a log line containing `event=seeded database=orders products=4`. To look at the products:
@@ -201,26 +201,6 @@ Success is the last line, `RESULT: ok`. `RESULT: unexpected` lists what was diff
 - If the worker is off, `make demo-outage` says to set `WORKER_ENABLED=true`, and sends nothing. If the worker is paused or off, `make demo-duplicates` waits 15 seconds for the order to be handled, then says how to fix either.
 - The stock numbers assume no other orders are handled while a demo runs.
 
-### Restart the app with orders waiting
-
-This shows the third unhappy path in [SOLUTION.md](SOLUTION.md#restart-with-pending-orders) by hand. With `make run` running, in a second terminal, pause the worker and send an order:
-
-```bash
-curl -s -X POST http://127.0.0.1:8000/admin/worker/pause
-```
-
-```bash
-curl -s -X POST http://127.0.0.1:8000/orders -H 'Content-Type: application/json' -d '{"order_ref":"restart-1","customer_id":"cust-42","items":[{"sku":"APL-003","qty":3}]}'
-```
-
-The order says `"status":"accepted"`. Stop the app with Ctrl-C in the `make run` terminal, then start it again with `make run`. The pause was only kept in memory, so the worker runs again and confirms the order within a few seconds. Check it:
-
-```bash
-curl -s http://127.0.0.1:8000/orders/restart-1
-```
-
-It now says `"status":"confirmed"`, and the stock of `APL-003` went down by 3. Nothing was lost, because the order and its outbox row were saved in PostgreSQL before the `201`. Use a new `order_ref` each time: sending `restart-1` again only returns the saved order.
-
 ### What the API does so far
 
 | Endpoint | What it does | Responses |
@@ -243,7 +223,7 @@ make test
 make lint
 ```
 
-- `make test` runs the integration tests against `orders_test`. They create their own tables and wipe that database on every run, so they never touch your demo data in `orders`. They refuse to run against a database whose name doesn't end in `_test`. Success ends with `139 passed` and `1 warning`. The warning comes from FastAPI's test tool, which still uses an `httpx` feature that is being retired.
+- `make test` runs the integration tests against `orders_test`. They create their own tables and wipe that database on every run, so they never touch your demo data in `orders`. They refuse to run against a database whose name doesn't end in `_test`. Success ends with `140 passed` and `1 warning`. The warning comes from FastAPI's test tool, which still uses an `httpx` feature that is being retired.
 - `make lint` checks the code style with Ruff. Success shows `All checks passed!` and `files already formatted`.
 
 ## All commands
@@ -269,11 +249,7 @@ make lint
 ## Stop, reset and fix problems
 
 - **Stop PostgreSQL:** `make db-down`. Your data is kept, and `make db` starts it again.
-- **Start again from nothing:** `docker compose down -v`, then `make db`, `make init-db` and `make seed`.
-
-  > [NOTE]
-  > `docker compose down -v` deletes all the data in both databases, `orders` and `orders_test`, and there's no undo.
-
+- **Start again from nothing:** `docker compose down -v`, then `make db`, `make init-db` and `make seed`. **`docker compose down -v` deletes all the data in both databases, `orders` and `orders_test`, and there's no undo.**
 - **Port 5433 is already in use:** `make db` fails with `port is already allocated` (another container has the port) or `address already in use` (another program on your computer has it). Pick a free port and put it in all three places in `.env`: `POSTGRES_PORT` and the two URLs.
 - **`password authentication failed`:** the database's data is older than your `.env`. This happens when you change the password after the first `make db`. It also happens when you clone again into a folder with the same name, because the data volume is named after the folder (for example `orders-stock-core-flow_pgdata`) and stays when the folder is deleted. To fix it, run `docker compose down -v` (it deletes the data), then `make db`, `make init-db` and `make seed`.
 - **`make init-db`, `make seed` or `make run` fails with `Connection refused`:** PostgreSQL isn't running. Run `make db` first.
@@ -281,7 +257,7 @@ make lint
 - **`make consume` prints `consumer_error status=404 stopping=true`:** it reached a program that isn't this app, for example another program on port 8000. A `4xx` answer can't get better by trying again, so it stops. When the app isn't running at all, it prints `consumer_error` with `ConnectError` instead, and tries again every 2 seconds until `make run` is up.
 - **`make run` fails with `address already in use`:** another program has port 8000, perhaps an earlier `make run` that is still running. Stop that one with Ctrl-C in its terminal.
 - **`make seed` prints its command and then waits:** another session has an open transaction that has read or changed one of the five tables, for example a `psql` session after `BEGIN;` and a `SELECT`. End that transaction with `COMMIT;` or `ROLLBACK;`, and the seed finishes. Ctrl-C cancels the seed with nothing changed.
-- **`make test` says `139 skipped`:** the tests couldn't find `TEST_DATABASE_URL`. Run them from the repository folder, with `.env` in place.
+- **`make test` says `140 skipped`:** the tests couldn't find `TEST_DATABASE_URL`, neither in the environment nor in the `.env` in the repository folder. Check that `.env` exists and has the line from `.env.example`.
 
 ## Project layout
 
@@ -320,6 +296,6 @@ Built so far:
 - Order intake: `POST /orders` and `GET /orders/{order_ref}`, with duplicate submissions counted only once.
 - The inventory worker, with pause and resume, and `GET /products/{sku}/stock`.
 - The order events feed, `GET /order-events`, and the consumer script, `make consume`.
-- Demos of the two unhappy paths, `make demo-duplicates` and `make demo-outage`, and the steps to show a restart by hand.
+- Demos of the two unhappy paths, `make demo-duplicates` and `make demo-outage`.
 
 Everything in the Proposed Solution, the unhappy paths and Option A of [SOLUTION.md](SOLUTION.md) is built. What is left out on purpose is in its Known Limitations and Out of Scope, and How This Would Evolve describes the next steps.
