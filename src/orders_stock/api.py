@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from orders_stock.config import Settings
 from orders_stock.database import CONNECTION_KWARGS
+from orders_stock.inventory import InventoryWorker, get_stock
 from orders_stock.logging_setup import configure_logging
 from orders_stock.orders import (
     MAX_LINES,
@@ -86,6 +87,15 @@ class OrderOut(BaseModel):
     created_at: datetime
 
 
+class StockOut(BaseModel):
+    sku: str
+    stock: int
+
+
+class WorkerOut(BaseModel):
+    paused: bool
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
 
@@ -104,11 +114,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         # Wait for a first connection, so the app doesn't start when PostgreSQL is down.
         pool.open(wait=True, timeout=10)
+        # The inventory worker runs in a thread of this process (see SOLUTION.md). With
+        # WORKER_ENABLED=false it doesn't run, and orders stay accepted.
+        worker = None
+        if settings.worker_enabled:
+            worker = InventoryWorker(pool, settings.worker_poll_interval_seconds)
+            worker.start()
         try:
             app.state.pool = pool
-            logger.info("event=api_started")
+            app.state.worker = worker
+            logger.info("event=api_started worker_enabled=%s", settings.worker_enabled)
             yield
         finally:
+            if worker is not None:
+                worker.stop()
             pool.close()
 
     app = FastAPI(title="Orders & Stock Core Flow", lifespan=lifespan)
@@ -176,5 +195,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if order is None:
             raise HTTPException(status_code=404, detail="Order not found")
         return order
+
+    @app.get(
+        "/products/{sku}/stock",
+        response_model=StockOut,
+        responses={404: {"description": "There is no product with this SKU."}},
+    )
+    def read_stock(sku: str, request: Request) -> dict:
+        stock = None
+        # PostgreSQL text can't hold a NUL character, so a SKU with one can't exist.
+        if "\x00" not in sku:
+            with request.app.state.pool.connection() as conn:
+                stock = get_stock(conn, sku)
+        if stock is None:
+            raise HTTPException(status_code=404, detail="Product not found")
+        return {"sku": sku, "stock": stock}
+
+    # Demo controls, to simulate an inventory outage while the app runs (see SOLUTION.md).
+    # There is no authentication, because the brief says it is not needed.
+    def running_worker(request: Request) -> InventoryWorker:
+        worker = request.app.state.worker
+        if worker is None:
+            raise HTTPException(status_code=409, detail="The worker is off (WORKER_ENABLED=false)")
+        return worker
+
+    @app.post(
+        "/admin/worker/pause",
+        response_model=WorkerOut,
+        responses={409: {"description": "The worker is off (WORKER_ENABLED=false)."}},
+    )
+    def pause_worker(request: Request) -> dict:
+        """Stop picking up outbox rows, to simulate an inventory outage. Orders still come in."""
+        worker = running_worker(request)
+        worker.pause()
+        return {"paused": worker.paused}
+
+    @app.post(
+        "/admin/worker/resume",
+        response_model=WorkerOut,
+        responses={409: {"description": "The worker is off (WORKER_ENABLED=false)."}},
+    )
+    def resume_worker(request: Request) -> dict:
+        """Pick up outbox rows again, oldest first, until the worker has caught up."""
+        worker = running_worker(request)
+        worker.resume()
+        return {"paused": worker.paused}
 
     return app

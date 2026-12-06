@@ -86,7 +86,7 @@ Open http://127.0.0.1:8000/docs. This is Swagger, a page FastAPI makes from the 
 1. Open **POST /orders** and click **Try it out**. The request body already holds the example order, `web-100045`.
 2. Click **Execute**. The response is `201` with the saved order and a total of 747 cents. If `web-100045` is already saved, for example by the curl command below, it is `200` instead.
 3. Click **Execute** again. The response is `200` with the same order, because an `order_ref` is only saved once.
-4. Open **GET /orders/{order_ref}**, click **Try it out**, enter `web-100045` and click **Execute** to see the order and its status.
+4. Open **GET /orders/{order_ref}**, click **Try it out**, enter `web-100045` and click **Execute** to see the order and its status. The status is `confirmed` once the inventory worker has reduced the stock, usually within a second.
 5. To see a `422`, change a `qty` in the POST body to `0` and execute it.
 
 ### Try it with curl
@@ -103,14 +103,53 @@ curl -s -w '\nHTTP %{http_code}\n' http://127.0.0.1:8000/orders/web-100045
 
 The first command ends with `HTTP 201` for a new order, and `HTTP 200` when you send it again. The second shows the order and its status.
 
+### Simulate an inventory outage
+
+The inventory worker runs inside the app and reduces the stock for each order, oldest first. Pausing it simulates an outage: orders still come in, and the stock waits.
+
+Start from the demo data, so bananas are at 50. `make seed` deletes all orders. Then start the app with `make run`, and in a second terminal:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/admin/worker/pause
+```
+
+```bash
+for ref in web-100045 web-100046 web-100047; do curl -s -o /dev/null -w "$ref HTTP %{http_code}\n" -H 'content-type: application/json' -d "{\"order_ref\":\"$ref\",\"customer_id\":\"cust-42\",\"items\":[{\"sku\":\"BAN-001\",\"qty\":2}]}" http://127.0.0.1:8000/orders; done
+```
+
+```bash
+curl -s http://127.0.0.1:8000/products/BAN-001/stock
+```
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/admin/worker/resume
+```
+
+```bash
+curl -s http://127.0.0.1:8000/products/BAN-001/stock
+```
+
+1. The pause answers `{"paused":true}`, and the app logs `event=worker_paused`.
+2. The three orders each get `HTTP 201`. They are saved with the status `accepted`.
+3. The stock still says `{"sku":"BAN-001","stock":50}`, because the worker hasn't handled the orders yet.
+4. The resume answers `{"paused":false}`. The app logs `event=worker_resumed`, then `event=order_confirmed` for each order, oldest first.
+5. The stock now says `{"sku":"BAN-001","stock":44}`.
+
+The same controls are in Swagger, under **POST /admin/worker/pause** and **POST /admin/worker/resume**. To start the app without the worker, set `WORKER_ENABLED=false` in `.env`. Pause and resume then answer `409`.
+
 ### What the API does so far
 
 | Endpoint | What it does | Responses |
 |---|---|---|
-| `POST /orders` | Saves an order, its items and one outbox row in one transaction. It doesn't change the stock yet. | `201` new order, `200` the order already saved with this `order_ref`, `422` bad input |
-| `GET /orders/{order_ref}` | Returns the order, its items and its status | `200`, `404` if there is no such order |
+| `POST /orders` | Saves an order, its items and one outbox row in one transaction. The worker reduces the stock afterwards. | `201` new order, `200` the order already saved with this `order_ref`, `422` bad input |
+| `GET /orders/{order_ref}` | Returns the order, its items and its status: `accepted`, then `confirmed` or `refused` | `200`, `404` if there is no such order |
+| `GET /products/{sku}/stock` | Returns the current stock of a SKU | `200`, `404` if there is no such SKU |
+| `POST /admin/worker/pause` | Demo control: the worker stops picking up orders | `200`, `409` if the worker is off |
+| `POST /admin/worker/resume` | Demo control: the worker picks up orders again, oldest first | `200`, `409` if the worker is off |
 
 An order gets `422`, and nothing is saved, when it breaks one of the rules in [SOLUTION.md](SOLUTION.md#api). Examples: no items, a `qty` below 1 or above 1,000, more than 50 lines, or a SKU that doesn't exist. Repeated SKUs in one order are merged into one line.
+
+The worker confirms an order when there is enough stock for every item: it reduces the stock and adds one row per item to the stock ledger. If any item is short, it refuses the whole order and changes no stock.
 
 ## Run the tests and checks
 
@@ -119,7 +158,7 @@ make test
 make lint
 ```
 
-- `make test` runs the integration tests against `orders_test`. They create their own tables and wipe that database on every run, so they never touch your demo data in `orders`. They refuse to run against a database whose name doesn't end in `_test`. Success ends with `73 passed` and `1 warning`. The warning comes from FastAPI's test tool, which still uses an `httpx` feature that is being retired.
+- `make test` runs the integration tests against `orders_test`. They create their own tables and wipe that database on every run, so they never touch your demo data in `orders`. They refuse to run against a database whose name doesn't end in `_test`. Success ends with `88 passed` and `1 warning`. The warning comes from FastAPI's test tool, which still uses an `httpx` feature that is being retired.
 - `make lint` checks the code style with Ruff. Success shows `All checks passed!` and `files already formatted`.
 
 ## All commands
@@ -151,17 +190,17 @@ make lint
 - **`make init-db`, `make seed` or `make run` fails with `Connection refused`:** PostgreSQL isn't running. Run `make db` first.
 - **`make run` fails with `address already in use`:** another program has port 8000, perhaps an earlier `make run` that is still running. Stop that one with Ctrl-C in its terminal.
 - **`make seed` prints its command and then waits:** another session has an open transaction that has read or changed one of the five tables, for example a `psql` session after `BEGIN;` and a `SELECT`. End that transaction with `COMMIT;` or `ROLLBACK;`, and the seed finishes. Ctrl-C cancels the seed with nothing changed.
-- **`make test` says `73 skipped`:** the tests couldn't find `TEST_DATABASE_URL`. Run them from the repository folder, with `.env` in place.
+- **`make test` says `88 skipped`:** the tests couldn't find `TEST_DATABASE_URL`. Run them from the repository folder, with `.env` in place.
 
 ## Project layout
 
 ```
 .
 ├── src/orders_stock/
-│   ├── api.py              the HTTP API: POST /orders and GET /orders/{order_ref}
+│   ├── api.py              the HTTP API, and starting and stopping the worker
 │   ├── config.py           settings, from environment variables or .env
 │   ├── database.py         connections, and applying the schema
-│   ├── inventory.py        product prices, for the orders component
+│   ├── inventory.py        prices, the stock, and the inventory worker
 │   ├── logging_setup.py    log lines in key=value form
 │   ├── manage.py           the init-db and seed commands
 │   ├── orders.py           saving an order with its outbox row, and reading it back
@@ -183,9 +222,9 @@ Built so far:
 - The database: five tables whose constraints enforce the core rules, such as stock never going below zero and each `order_ref` being saved only once.
 - The demo data and `make seed`.
 - Order intake: `POST /orders` and `GET /orders/{order_ref}`, with duplicate submissions counted only once.
+- The inventory worker, with pause and resume, and `GET /products/{sku}/stock`.
 
 Coming next, as described in [SOLUTION.md](SOLUTION.md):
 
-- The inventory worker, with pause and resume, and `GET /products/{sku}/stock`
 - The order events feed, `GET /order-events`, and a small consumer script
 - Demos of the two unhappy paths: duplicate submissions, and an outage with catch-up
