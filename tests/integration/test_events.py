@@ -14,8 +14,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from orders_stock.database import Connection
+from orders_stock.database import Connection, connect
 from orders_stock.inventory import process_next
+from orders_stock.orders import OrderLine, create_order
 
 pytestmark = pytest.mark.integration
 
@@ -156,6 +157,22 @@ def test_the_feed_works_while_the_worker_is_paused(worker_client: TestClient) ->
 
     assert refs(events(worker_client)) == ["web-100045"]
     assert worker_client.get("/orders/web-100045").json()["status"] == "accepted"
+
+
+def test_the_feed_can_skip_an_event_whose_order_commits_late(
+    client: TestClient, database_url: str
+) -> None:
+    # The known limitation in SOLUTION.md, "In a rare case, the feed can skip an event". The
+    # event id is handed out at the INSERT, but the row only shows once its transaction commits.
+    with connect(database_url) as late, late.transaction():
+        create_order(late, "late-1", "cust-42", [OrderLine("BAN-001", 1)])  # event id 1
+        post(client, "web-2")  # event id 2, committed first
+        seen = events(client)
+        assert refs(seen) == ["web-2"]
+        position = seen[-1]["event_id"]  # where a consumer would carry on from
+    # late-1 has committed now, with an event id below the consumer's position.
+    assert events(client, after=position) == []
+    assert refs(events(client)) == ["late-1", "web-2"]
 
 
 # The consumer script

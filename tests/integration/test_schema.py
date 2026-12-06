@@ -1,7 +1,9 @@
 """The database itself rejects data that would break the core rules.
 
-Each test writes to the tables directly, the way buggy code could, and checks that PostgreSQL
-refuses. Every test starts with no orders and the two test products (see conftest.py).
+Most tests write to the tables directly, the way buggy code could, and check that PostgreSQL
+refuses. A few check what must still be allowed, and that the schema can be applied again
+without losing data. Every test starts with no orders and the two test products (see
+conftest.py).
 """
 
 from datetime import UTC, datetime
