@@ -372,8 +372,8 @@ sequenceDiagram
 ```
 
 - **The consumer keeps its own position.** The orders component keeps nothing per consumer, so a new system can
-  just start reading the feed. The consumer script saves its last event id in a file, so after a restart it
-  carries on where it stopped.
+  just start reading the feed. The consumer script (`scripts/consume_events.py`, run with `make consume`) saves its
+  last event id in a file, so after a restart it carries on where it stopped.
 - **An event only has fields that never change.** The status is not in it, because the worker changes it later,
   and the customer and the total are not in the outbox payload. A consumer that needs them calls
   `GET /orders/{order_ref}`.

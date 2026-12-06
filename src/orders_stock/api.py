@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -19,6 +19,8 @@ from orders_stock.database import CONNECTION_KWARGS
 from orders_stock.inventory import InventoryWorker, get_stock
 from orders_stock.logging_setup import configure_logging
 from orders_stock.orders import (
+    DEFAULT_EVENTS_LIMIT,
+    MAX_EVENTS_LIMIT,
     MAX_LINES,
     MAX_QTY,
     OrderLine,
@@ -26,6 +28,7 @@ from orders_stock.orders import (
     UnknownSkusError,
     create_order,
     get_order,
+    list_events,
     merge_lines,
 )
 
@@ -90,6 +93,22 @@ class OrderOut(BaseModel):
 class StockOut(BaseModel):
     sku: str
     stock: int
+
+
+class EventItemOut(BaseModel):
+    sku: str
+    qty: int
+
+
+class EventOut(BaseModel):
+    event_id: int
+    order_ref: str
+    items: list[EventItemOut]
+    created_at: datetime
+
+
+class EventsOut(BaseModel):
+    events: list[EventOut]
 
 
 class WorkerOut(BaseModel):
@@ -210,6 +229,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if stock is None:
             raise HTTPException(status_code=404, detail="Product not found")
         return {"sku": sku, "stock": stock}
+
+    @app.get("/order-events", response_model=EventsOut)
+    def read_events(
+        request: Request,
+        # The largest value a bigint id can have, so a bigger `after` gets a 422.
+        after: Annotated[int, Query(ge=0, le=9_223_372_036_854_775_807)] = 0,
+        limit: Annotated[int, Query(ge=1, le=MAX_EVENTS_LIMIT)] = DEFAULT_EVENTS_LIMIT,
+    ) -> dict:
+        """The "order accepted" events after the event id `after`, sorted by event id.
+
+        A consumer saves the last event id it has handled, and next time asks for the events
+        after it. It can get an event twice, so handling one twice must be safe.
+        """
+        with request.app.state.pool.connection() as conn:
+            return {"events": list_events(conn, after, limit)}
 
     # Demo controls, to simulate an inventory outage while the app runs (see SOLUTION.md).
     # There is no authentication, because the brief says it is not needed.

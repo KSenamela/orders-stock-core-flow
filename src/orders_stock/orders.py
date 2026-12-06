@@ -21,6 +21,10 @@ MAX_QTY = 1000
 MAX_LINES = 50
 MAX_TOTAL_CENTS = 2_147_483_647
 
+# The events feed: how many events one GET /order-events returns, unless it asks for fewer.
+DEFAULT_EVENTS_LIMIT = 100
+MAX_EVENTS_LIMIT = 500
+
 
 @dataclass(frozen=True)
 class OrderLine:
@@ -114,3 +118,17 @@ def get_order(conn: Connection, order_ref: str) -> dict[str, Any] | None:
         (order.pop("id"),),
     ).fetchall()
     return {**order, "items": items}
+
+
+def list_events(conn: Connection, after: int, limit: int) -> list[dict[str, Any]]:
+    """Return up to `limit` "order accepted" events with an event id above `after`, in order.
+
+    An event is an outbox row: its id is the event id, and its payload gives the order_ref and
+    the items. Every order has one, whatever the worker did with it later, so the feed is
+    only a read of the outbox and also works while the worker is paused.
+    """
+    return conn.execute(
+        "SELECT id AS event_id, payload->>'order_ref' AS order_ref, payload->'items' AS items,"
+        " created_at FROM outbox WHERE id > %s ORDER BY id LIMIT %s",
+        (after, limit),
+    ).fetchall()
