@@ -174,7 +174,7 @@ make seed-burst
 
 It sends 7 requests for 4 orders, all at the same moment: `burst-1` three times, `burst-3` twice, and `burst-2` and `burst-4` once each. `burst-1` is the example order from the brief.
 
-- Each `order_ref` gets one `HTTP 201` (a new order, with its total, such as `total 747 cents` for `burst-1`), and every other copy gets `HTTP 200` (already saved). Which copy gets the `201` changes from run to run, because the copies race each other.
+- Each `order_ref` gets one `HTTP 201` (a new order, with its total, such as `total 747 cents` for `burst-1`), and every other copy gets `HTTP 200` (already saved). The copies race each other, and whichever copy reaches the database first gets the `201`. It is often the same one each run, because of the order in which the threads start.
 - The worker then confirms the 4 orders, and the stock goes down once per order: `BAN-001` from 50 to 44, and `APL-003` from 30 to 26.
 - Success is the last line, `RESULT: ok`. `RESULT: unexpected` lists what was different.
 - The burst uses the same `order_ref`s every time, so it needs the fresh demo data that `make seed-burst` loads first. Run on its own after a burst, `uv run python scripts/demo.py burst` stops with a message and sends nothing.
