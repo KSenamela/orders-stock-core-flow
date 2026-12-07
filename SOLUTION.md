@@ -517,3 +517,22 @@ restocking and returns.
   more than one outbox row, so `outbox.order_id` is no longer UNIQUE and the status moves to `orders`. The ledger's
   unique key would be the outbox id and the SKU, instead of the `order_ref` and the SKU, so one order can change
   the stock more than once.
+
+## How I Used AI on This Project
+I used an AI assistant as a helper. I made the design decisions, reviewed everything it produced, and can explain
+every part of the code.
+
+1. **Unit tests.** After writing a change, I asked the AI to read it and draft unit tests. I then read each test,
+   removed or fixed the weak ones, and made sure they ran against the real PostgreSQL database.
+   Prompt: "Look at the current uncommitted changes, understand the logic, and write unit tests for them."
+2. **PR descriptions.** I wrote a first draft of each PR description myself, then asked the AI to tidy and expand
+   it without adding anything that didn't happen.
+   Prompt: "I've committed the changes. Read my PR draft, polish it and add detail, but don't invent anything."
+3. **Demo slides.** I asked the AI to build the animated opening slides that follow one order through the system,
+   so a non-technical person can follow along.
+   Prompt: "Create an opening slide that shows the flow of the system: follow one order from the orders API through
+   the business logic, and animate it so someone non-technical can follow. Don't assume the audience knows anything
+   about our system."
+4. **Challenging my design.** I asked the AI to argue against my approach, so I had to defend each decision.
+   Prompt: "Read my design and challenge it. Ask me questions and let me defend my choices. Where you still
+   disagree, point me to reliable sources that support your view."
